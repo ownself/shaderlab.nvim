@@ -2,7 +2,7 @@ local M = {}
 local server = require('shaderlab.server')
 
 ---@class shaderlab.Options
----@field cmd? string[] Server command. Default: Mason, PATH, then the version downloaded by this plugin.
+---@field cmd? string[] Server command. Default: Mason, PATH, then the plugin's own download.
 ---@field auto_install? boolean Download the server when none is found (default true).
 ---@field settings? table Server settings, e.g. { unity = { editorPaths = { ... } } }.
 ---@field root_dir? string|fun(bufnr: integer): string? Override project root detection.
@@ -95,26 +95,49 @@ end
 local function attach(bufnr)
   local cmd = M.command()
   if cmd then return start(bufnr, cmd) end
-  -- After a failure, wait for :ShaderLabInstall instead of retrying for every file.
+  -- After a failure, wait for :ShaderLabUpdate instead of retrying for every file.
   if failed or not root_dir(bufnr) then return end
   if options.auto_install == false then
     failed = true
-    return notify('server not found. Run :ShaderLabInstall or set `cmd`.', vim.log.levels.WARN)
+    return notify('server not found. Run :ShaderLabUpdate or set `cmd`.', vim.log.levels.WARN)
   end
-  M.install()
+  M.update()
 end
 
-local installing = false
-function M.install()
-  if installing then return end
-  installing = true
-  notify('downloading the language server...')
-  server.install(function(path, err)
-    installing = false
-    failed = not path
-    if not path then return notify(err .. '\nRun :ShaderLabInstall to retry.', vim.log.levels.ERROR) end
-    notify('language server installed.')
-    if not options.cmd then start_loaded({ path }) end
+---Restart running servers after an update, and start one for every open file.
+local function restart(stop)
+  local clients = stop and vim.lsp.get_clients({ name = 'shaderlab_ls' }) or {}
+  for _, client in ipairs(clients) do client:stop() end
+  local attempts = 0
+  local function poll()
+    for _, client in ipairs(clients) do
+      if not client:is_stopped() then
+        attempts = attempts + 1
+        if attempts == 60 then client:stop(true) end -- No answer for 3 seconds.
+        return vim.defer_fn(poll, 50)
+      end
+    end
+    local cmd = M.command()
+    if cmd then start_loaded(cmd) end
+    server.prune()
+  end
+  poll()
+end
+
+local updating = false
+---Install the latest server release, or repair a damaged download.
+function M.update()
+  if updating then return end
+  local cmd, source = M.command()
+  if cmd and source ~= 'shaderlab.nvim' then return notify(('the server comes from %s; update it there.'):format(source)) end
+  updating = true
+  notify(cmd and 'checking for a server update...' or 'downloading the language server...')
+  server.update(function(result, err)
+    updating = false
+    failed = not M.command()
+    if not result then return notify(err .. '\nRun :ShaderLabUpdate to retry.', vim.log.levels.ERROR) end
+    notify(('shaderlab-ls %s %s.'):format(result.version, result.changed and 'installed' or 'is up to date'))
+    restart(result.changed)
   end)
 end
 
@@ -180,7 +203,7 @@ function M.setup(opts)
 
   local command = vim.api.nvim_create_user_command
   command('ShaderLabInfo', M.info, { desc = 'Show the detected Unity project and editor' })
-  command('ShaderLabInstall', M.install, { desc = 'Download the ShaderLab language server' })
+  command('ShaderLabUpdate', M.update, { desc = 'Install or update the ShaderLab language server' })
   command('ShaderLabPlatform', function(args) M.platform(args.args) end, {
     nargs = '?', complete = function() return profiles end, desc = 'Set the graphics API assumed by the analysis',
   })

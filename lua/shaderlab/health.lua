@@ -16,7 +16,7 @@ function M.check()
       health.error('server does not run: ' .. text)
     end
   elseif server.asset() then
-    health.warn('no server installed', { 'Open a shader file in a Unity project, or run :ShaderLabInstall' })
+    health.warn('no server installed', { 'Open a shader file in a Unity project, or run :ShaderLabUpdate' })
   else
     health.error('no prebuilt server for this platform', { 'Build shaderlab-ls and set `cmd` in setup()' })
   end

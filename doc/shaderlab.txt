@@ -5,16 +5,19 @@ INSTALLATION                                            *shaderlab-install*
 Requires Neovim 0.11 or later and curl. With lazy.nvim: >lua
     { 'ownself/shaderlab.nvim', opts = {} }
 <
-The language server is downloaded and verified the first time a shader in a
-Unity project is opened. The Unity editor is detected automatically.
+lazy.nvim downloads the latest language server while installing the plugin.
+Otherwise it is downloaded the first time a shader in a Unity project is
+opened. The Unity editor is detected automatically.
 
 COMMANDS                                                *shaderlab-commands*
 
 :ShaderLabInfo                                          *:ShaderLabInfo*
     Show the detected Unity project and editor.
 
-:ShaderLabInstall                                       *:ShaderLabInstall*
-    Download the server, or retry after a failure.
+:ShaderLabUpdate                                        *:ShaderLabUpdate*
+    Install the latest server release, or repair a damaged download, restart
+    the server and remove older downloads. A server from `cmd`, Mason or PATH
+    is not touched. With lazy.nvim, updating the plugin also does this.
 
 :ShaderLabPlatform [{api}]                              *:ShaderLabPlatform*
     Assume d3d11, vulkan, gles3 or symbolic when analyzing #if branches, until
@@ -33,7 +36,9 @@ require('shaderlab').setup({opts}) accepts:
 
 cmd             Server command. By default the server is taken from Mason,
                 then PATH, then the plugin's own download.
-auto_install    Download the server when none is found. Default: true.
+auto_install    Download the server when a shader is opened and none is found.
+                Default: true. With lazy.nvim, also set `build = false` in the
+                plugin spec to never download anything.
 settings        Server settings, for example: >lua
                     { unity = { editorPaths = { '/path/to/Unity' } } }
 <
