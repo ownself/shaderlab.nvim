@@ -2,7 +2,7 @@
 -- the plugin is set up, so it must not require other modules of this plugin.
 local M = {}
 local uv = vim.uv
-local latest_url = 'https://api.github.com/repos/ownself/shaderlab-ls/releases/latest'
+local releases = 'https://github.com/ownself/shaderlab-ls/releases'
 local waiting
 
 local function is_windows() return vim.fn.has('win32') == 1 end
@@ -89,23 +89,26 @@ local function sha256(file, callback)
   end)
 end
 
+---Avoids the GitHub API: it allows 60 anonymous requests per hour for everyone behind the same IP address.
 ---@param callback fun(release: { version: string, url: string, sha256: string }?, err: string?)
 local function latest(callback)
   local asset = M.asset()
   if not asset then return callback(nil, 'no prebuilt server for this platform; build shaderlab-ls and set `cmd`') end
-  curl(latest_url, { '--header', 'Accept: application/vnd.github+json' }, function(output, err)
+  -- Redirects to .../releases/tag/v<version>; prereleases are never "latest".
+  curl(releases .. '/latest', { '--head', '--write-out', '%{url_effective}' }, function(output, err)
     if not output then return callback(nil, 'could not check the latest release: ' .. err) end
-    local ok, release = pcall(vim.json.decode, output, { luanil = { object = true, array = true } })
-    local version = ok and type(release) == 'table' and type(release.tag_name) == 'string' and release.tag_name:gsub('^v', '')
-    if not version or not parse(version) then return callback(nil, 'could not read the latest release') end
-    for _, entry in ipairs(release.assets or {}) do
-      if entry.name == asset then
-        local hash = (entry.digest or ''):match('^sha256:(%x+)$')
-        if not hash then return callback(nil, ('release %s has no checksum for %s'):format(version, asset)) end
-        return callback({ version = version, url = entry.browser_download_url, sha256 = hash:lower() })
+    local version = output:match('/releases/tag/v([%w.-]+)$')
+    if not version or not parse(version) then return callback(nil, 'could not determine the latest release') end
+    local files = ('%s/download/v%s/'):format(releases, version)
+    curl(files .. 'SHA256SUMS', {}, function(checksums, checksums_err)
+      if not checksums then return callback(nil, ('could not get the checksums of release %s: %s'):format(version, checksums_err)) end
+      for hash, name in checksums:gmatch('(%x+)%s+%*?([^\r\n]+)') do
+        if name == asset and #hash == 64 then
+          return callback({ version = version, url = files .. asset, sha256 = hash:lower() })
+        end
       end
-    end
-    callback(nil, ('release %s does not contain %s'):format(version, asset))
+      callback(nil, ('release %s has no checksum for %s'):format(version, asset))
+    end)
   end)
 end
 

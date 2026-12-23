@@ -62,17 +62,17 @@ vim.system = function(command, opts, callback)
   if command[1] ~= 'curl' then return system(command, opts, callback) end
   local url = command[#command]
   if github.offline then return callback({ code = 6, stdout = '', stderr = 'offline' }) end
-  if url:find('^https://api%.github%.com/') then
+  local releases = 'https://github.com/ownself/shaderlab-ls/releases'
+  local files = ('%s/download/v%s/'):format(releases, github.version)
+  if url == releases .. '/latest' then
     github.checks = github.checks + 1
-    return callback({ code = 0, stderr = '', stdout = vim.json.encode({
-      tag_name = 'v' .. github.version,
-      assets = {
-        { name = 'other', digest = vim.NIL, browser_download_url = 'https://example.com/other' },
-        { name = asset, digest = 'sha256:' .. github.digest, browser_download_url = 'https://example.com/' .. github.version },
-      },
-    }) })
+    local page = ('%s/tag/v%s'):format(releases, github.version)
+    return callback({ code = 0, stderr = '', stdout = ('HTTP/1.1 302 Found\r\nLocation: %s\r\n\r\nHTTP/1.1 200 OK\r\n\r\n%s'):format(page, page) })
   end
-  eq(url, 'https://example.com/' .. github.version)
+  if url == files .. 'SHA256SUMS' then
+    return callback({ code = 0, stderr = '', stdout = ('%s  other\n%s  %s\n'):format(('1'):rep(64), github.digest, asset) })
+  end
+  eq(url, files .. asset)
   github.downloads = github.downloads + 1
   write(command[#command - 1], github.content)
   callback({ code = 0, stdout = '', stderr = '' })
