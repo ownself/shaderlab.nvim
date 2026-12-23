@@ -1,174 +1,214 @@
----@class ShaderlabConfig
----@field bin_path string|nil Path to shaderlab-ls binary
----@field engine_type string "auto"|"unity"|"unreal"
----@field debug boolean Enable LSP debug logging
----@field completion table
----@field analysis table
----@field engine table
----@field search table
----@field index table
-
-local Config = require("shaderlab.config")
-local Project = require("shaderlab.project")
-local Lsp = require("shaderlab.lsp")
-
 local M = {}
+local server = require('shaderlab.server')
 
----Setup shaderlab.nvim with user configuration.
----
----```lua
----require('shaderlab').setup({
----   bin_path = nil,              -- auto-detect
----   engine_type = 'auto',        -- 'auto' | 'unity' | 'unreal'
----   debug = false,
----   completion = { basic = true, unity = true, urp = true, word = false },
----   analysis  = { semantic = true },
----   engine    = { unityEditorPath = nil },
----})
----```
----@param user_opts ShaderlabConfig|nil
-function M.setup(user_opts)
-  -- Mark as initialized before anything else (guards against duplicate setup)
-  M._initialized = true
+---@class shaderlab.Options
+---@field cmd? string[] Server command. Default: Mason, PATH, then the version downloaded by this plugin.
+---@field auto_install? boolean Download the server when none is found (default true).
+---@field settings? table Server settings, e.g. { unity = { editorPaths = { ... } } }.
+---@field root_dir? string|fun(bufnr: integer): string? Override project root detection.
+---@field capabilities? table
+---@field on_exit? function
+---@field index_notifications? boolean Show workspace index progress (default true).
+local options = {}
+local failed = false
 
-  -- Merge user config with defaults
-  local config = vim.tbl_deep_extend("force", vim.deepcopy(Config.defaults), user_opts or {})
+local filetypes = { 'shaderlab', 'hlsl' }
+local profiles = { 'd3d11', 'vulkan', 'gles3', 'symbolic' }
+local watched = { hlsl = true, hlsli = true, cginc = true, cg = true, shader = true, compute = true, json = true }
 
-  -- Store config for later access
-  M.config = config
+local function notify(message, level) vim.notify('shaderlab.nvim: ' .. message, level or vim.log.levels.INFO) end
 
-  -- Detect project environment
-  local project = Project.detect()
-
-  -- Override engine type if user explicitly set one
-  if config.engine_type ~= "auto" and project then
-    project.engine = config.engine_type
-  elseif config.engine_type ~= "auto" and not project then
-    -- User forced an engine type even though no project was detected
-    project = {
-      engine = config.engine_type,
-      root = vim.fn.getcwd(),
-    }
+local function unity_root(file)
+  for dir in vim.fs.parents(file) do
+    if vim.fn.filereadable(dir .. '/ProjectSettings/ProjectVersion.txt') == 1
+      and vim.fn.isdirectory(dir .. '/Assets') == 1 and vim.fn.isdirectory(dir .. '/Packages') == 1 then
+      return dir
+    end
   end
-
-  M.project = project
-
-  -- Register filetype detection (so .shader etc. get recognized)
-  M.setup_filetypes()
-
-  -- Register health check
-  -- NOTE: health.lua auto-registers via the naming convention.
-  -- The files are found based on being in lua/ and matching the pattern.
-
-  -- Create user commands
-  M.create_commands()
-
-  -- Auto-start LSP when a shaderlab file is opened
-  M.setup_autocmds(config, project)
 end
 
----Register shaderlab filetypes so .shader/.cginc/etc. are recognized.
-function M.setup_filetypes()
-  -- Neovim >= 0.10: use the modern API
-  local ok, _ = pcall(function()
-    vim.filetype.add({
-      extension = {
-        shader = "shaderlab",
-        cginc = "shaderlab",
-        cg = "shaderlab",
-        hlsl = "shaderlab",
-        hlsli = "shaderlab",
-        compute = "shaderlab",
-        usf = "shaderlab",
-        ush = "shaderlab",
-      },
-    })
+local function root_dir(bufnr)
+  local file = vim.fs.normalize(vim.api.nvim_buf_get_name(bufnr))
+  if file == '' then return end
+  local root = options.root_dir
+  if type(root) == 'function' then root = root(bufnr) end
+  root = root or unity_root(file)
+  if not root then
+    -- HLSL is not specific to Unity: leave files of other projects alone.
+    if vim.bo[bufnr].filetype == 'hlsl' then return end
+    root = vim.fs.root(bufnr, '.git') or vim.fs.dirname(file)
+  end
+  return vim.fs.normalize(root)
+end
+
+local function index_progress()
+  local latest = -1
+  local labels = { discoveryReady = 'discovery ready', finished = 'build finished' }
+  return function(err, result)
+    if err or not result or options.index_notifications == false then return end
+    local generation = result.generation or -1
+    if generation < latest then return end
+    latest = generation
+    vim.schedule(function()
+      if generation < latest then return end
+      notify(('index %s: %.2fs, %d sources, %.1f MiB'):format(labels[result.state] or result.state or 'unknown',
+        (result.elapsedMs or 0) / 1000, result.sources or 0, (result.workingSetBytes or 0) / 1048576))
+    end)
+  end
+end
+
+local function start(bufnr, cmd)
+  local root = root_dir(bufnr)
+  if not root then return end
+  local capabilities = options.capabilities
+  if not capabilities then
+    local shared = vim.lsp.config and vim.lsp.config['*']
+    capabilities = vim.tbl_deep_extend('force', vim.lsp.protocol.make_client_capabilities(), shared and shared.capabilities or {})
+  end
+  vim.lsp.start({
+    name = 'shaderlab_ls',
+    cmd = cmd,
+    root_dir = root,
+    capabilities = capabilities,
+    on_exit = options.on_exit,
+    init_options = options.settings,
+    handlers = { ['shaderlab/indexProgress'] = index_progress() },
+    settings = options.settings and { shaderlab = options.settings },
+    flags = { debounce_text_changes = 50 },
+  }, { bufnr = bufnr })
+end
+
+local function start_loaded(cmd)
+  for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_loaded(bufnr) and vim.tbl_contains(filetypes, vim.bo[bufnr].filetype) then start(bufnr, cmd) end
+  end
+end
+
+---The server command in use and where it comes from, or nil when no server is available.
+---@return string[]? cmd, string? source
+function M.command()
+  if options.cmd then return options.cmd, 'setup()' end
+  local path, source = server.find()
+  if path then return { path }, source end
+end
+
+local function attach(bufnr)
+  local cmd = M.command()
+  if cmd then return start(bufnr, cmd) end
+  -- After a failure, wait for :ShaderLabInstall instead of retrying for every file.
+  if failed or not root_dir(bufnr) then return end
+  if options.auto_install == false then
+    failed = true
+    return notify('server not found. Run :ShaderLabInstall or set `cmd`.', vim.log.levels.WARN)
+  end
+  M.install()
+end
+
+local installing = false
+function M.install()
+  if installing then return end
+  installing = true
+  notify('downloading the language server...')
+  server.install(function(path, err)
+    installing = false
+    failed = not path
+    if not path then return notify(err .. '\nRun :ShaderLabInstall to retry.', vim.log.levels.ERROR) end
+    notify('language server installed.')
+    if not options.cmd then start_loaded({ path }) end
   end)
-
-  -- Fallback: autocmds for Neovim < 0.10
-  if not ok then
-    vim.api.nvim_create_autocmd({ "BufNewFile", "BufRead" }, {
-      pattern = {
-        "*.shader", "*.cginc", "*.cg", "*.hlsl",
-        "*.hlsli", "*.compute", "*.usf", "*.ush",
-      },
-      callback = function()
-        vim.bo.filetype = "shaderlab"
-      end,
-      group = vim.api.nvim_create_augroup("ShaderlabFtdetect", { clear = true }),
-    })
-  end
 end
 
----Create Neovim autocommands that start the LSP when a shaderlab file is opened.
----@param config ShaderlabConfig
----@param project ShaderlabProjectInfo|nil
-function M.setup_autocmds(config, project)
-  vim.api.nvim_create_autocmd("FileType", {
-    pattern = "shaderlab",
-    callback = function()
-      Lsp.start(config, project)
-    end,
-    group = vim.api.nvim_create_augroup("ShaderlabFileType", { clear = true }),
+local function execute(command, arguments, callback)
+  local bufnr = vim.api.nvim_get_current_buf()
+  local client = vim.lsp.get_clients({ name = 'shaderlab_ls', bufnr = bufnr })[1]
+  if not client then return notify('no ShaderLab server is attached to this buffer', vim.log.levels.ERROR) end
+  if type(arguments) == 'function' then arguments = arguments(client) end
+  client:request('workspace/executeCommand', { command = command, arguments = arguments }, function(err, result)
+    if err then return notify(err.message or tostring(err), vim.log.levels.ERROR) end
+    callback(result)
+  end, bufnr)
+end
+
+local function show(result) notify(vim.inspect(result)) end
+
+function M.info()
+  execute('shaderlab.environmentStatus', { vim.uri_from_bufnr(0) }, function(status)
+    notify(table.concat({
+      'project: ' .. (status.projectRoot or 'not a Unity project'),
+      'project version: ' .. (status.version or 'unknown'),
+      ('editor: %s'):format(status.editorPath and ('%s (%s)'):format(status.editorPath, status.matchedVersion or 'unknown') or 'not found'),
+      'analysis profile: ' .. (status.analysisProfile or 'unknown'),
+      unpack(status.reasons or {}),
+    }, '\n'))
+  end)
+end
+
+function M.platform(profile)
+  if profile == '' then return M.info() end
+  if not vim.tbl_contains(profiles, profile) then
+    return notify('expected one of: ' .. table.concat(profiles, ', '), vim.log.levels.ERROR)
+  end
+  execute('shaderlab.setAnalysisProfile', { profile }, function(result) notify('analysis profile: ' .. result.analysisProfile) end)
+end
+
+function M.variant(value)
+  if value == '' then return execute('shaderlab.environmentStatus', { vim.uri_from_bufnr(0) }, show) end
+  local setting
+  if value == 'editor' or value == 'symbolic' then
+    setting = { mode = value }
+  else
+    local ok, parsed = pcall(vim.json.decode, value)
+    if not ok then return notify('expected editor, symbolic, or a JSON object', vim.log.levels.ERROR) end
+    setting = parsed
+  end
+  execute('shaderlab.setAnalysisVariant', { setting }, show)
+end
+
+function M.reference_status()
+  execute('shaderlab.referenceStatus', function(client)
+    local params = vim.lsp.util.make_position_params(0, client.offset_encoding)
+    params.context = { includeDeclaration = true }
+    return { params }
+  end, show)
+end
+
+---@param opts? shaderlab.Options
+function M.setup(opts)
+  M.configured = true
+  options = opts or {}
+  failed = false
+
+  local command = vim.api.nvim_create_user_command
+  command('ShaderLabInfo', M.info, { desc = 'Show the detected Unity project and editor' })
+  command('ShaderLabInstall', M.install, { desc = 'Download the ShaderLab language server' })
+  command('ShaderLabPlatform', function(args) M.platform(args.args) end, {
+    nargs = '?', complete = function() return profiles end, desc = 'Set the graphics API assumed by the analysis',
   })
+  command('ShaderLabVariant', function(args) M.variant(args.args) end, {
+    nargs = '*', desc = 'Set the analysis variant: editor, symbolic, or a JSON object',
+  })
+  command('ShaderLabReferencesStatus', M.reference_status, { desc = 'Explain reference coverage at the cursor' })
 
-  -- Also try to start immediately if current buffer is already a shader file
-  if vim.bo.filetype == "shaderlab" then
-    Lsp.start(config, project)
+  local group = vim.api.nvim_create_augroup('ShaderLab', { clear = true })
+  vim.api.nvim_create_autocmd('FileType', {
+    group = group, pattern = filetypes, callback = function(event) attach(event.buf) end,
+  })
+  -- Fallback for clients without native file watching.
+  vim.api.nvim_create_autocmd('BufWritePost', {
+    group = group,
+    callback = function(event)
+      local name = vim.fs.normalize(vim.api.nvim_buf_get_name(event.buf))
+      if not watched[vim.fn.fnamemodify(name, ':e')] then return end
+      for _, client in ipairs(vim.lsp.get_clients({ name = 'shaderlab_ls' })) do
+        if vim.startswith(name, client.config.root_dir .. '/') then
+          client:notify('workspace/didChangeWatchedFiles', { changes = { { uri = vim.uri_from_fname(name), type = 2 } } })
+        end
+      end
+    end,
+  })
+  for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_loaded(bufnr) and vim.tbl_contains(filetypes, vim.bo[bufnr].filetype) then attach(bufnr) end
   end
-end
-
----Create user commands.
-function M.create_commands()
-  vim.api.nvim_create_user_command("ShaderlabInfo", function()
-    local project = M.project
-    local config = M.config or Config.defaults
-    local client_id = Lsp.client_id
-    local status = "not running"
-
-    if client_id then
-      local client = vim.lsp.get_client_by_id(client_id)
-      status = client and not client.is_stopped() and "running" or "stopped"
-    end
-
-    local lines = {
-      "=== shaderlab.nvim ===",
-      string.format("  LSP client: %s (id: %s)", status, client_id or "nil"),
-      string.format("  Binary:     %s", Project.find_binary(config) or "NOT FOUND"),
-    }
-
-    if project then
-      vim.list_extend(lines, {
-        string.format("  Engine:     %s", project.engine),
-        string.format("  Root:       %s", project.root or "?"),
-        string.format("  Version:    %s", project.unity_version or "N/A"),
-        string.format("  Editor:     %s", project.unity_editor_path or "N/A"),
-      })
-    else
-      table.insert(lines, "  Project:    not detected")
-    end
-
-    -- Print each line separately for clean output
-    for _, line in ipairs(lines) do
-      vim.print(line)
-    end
-  end, {})
-
-  vim.api.nvim_create_user_command("ShaderlabStart", function()
-    local config = M.config or Config.defaults
-    local project = M.project
-    Lsp.start(config, project)
-  end, {})
-
-  vim.api.nvim_create_user_command("ShaderlabRestart", function()
-    local config = M.config or Config.defaults
-    local project = M.project
-    Lsp.restart(config, project)
-  end, {})
-
-  vim.api.nvim_create_user_command("ShaderlabStop", function()
-    Lsp.stop()
-  end, {})
 end
 
 return M

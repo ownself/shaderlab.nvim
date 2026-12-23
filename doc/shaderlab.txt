@@ -1,0 +1,52 @@
+*shaderlab.txt*  Unity ShaderLab and HLSL support
+
+INSTALLATION                                            *shaderlab-install*
+
+Requires Neovim 0.11 or later and curl. With lazy.nvim: >lua
+    { 'ownself/shaderlab.nvim', opts = {} }
+<
+The language server is downloaded and verified the first time a shader in a
+Unity project is opened. The Unity editor is detected automatically.
+
+COMMANDS                                                *shaderlab-commands*
+
+:ShaderLabInfo                                          *:ShaderLabInfo*
+    Show the detected Unity project and editor.
+
+:ShaderLabInstall                                       *:ShaderLabInstall*
+    Download the server, or retry after a failure.
+
+:ShaderLabPlatform [{api}]                              *:ShaderLabPlatform*
+    Assume d3d11, vulkan, gles3 or symbolic when analyzing #if branches, until
+    the server restarts. Without {api}, same as |:ShaderLabInfo|.
+
+:ShaderLabVariant [{variant}]                           *:ShaderLabVariant*
+    Set the analysis variant: editor, symbolic or a JSON object. Without
+    {variant}, show the full analysis environment.
+
+:ShaderLabReferencesStatus                              *:ShaderLabReferencesStatus*
+    Explain reference coverage at the cursor.
+
+OPTIONS                                                 *shaderlab.setup()*
+
+require('shaderlab').setup({opts}) accepts:
+
+cmd             Server command. By default the server is taken from Mason,
+                then PATH, then the plugin's own download.
+auto_install    Download the server when none is found. Default: true.
+settings        Server settings, for example: >lua
+                    { unity = { editorPaths = { '/path/to/Unity' } } }
+<
+root_dir        Project root, or a function(bufnr) returning it.
+capabilities    LSP client capabilities.
+on_exit         LSP client exit callback.
+index_notifications
+                Show workspace index progress. Default: true.
+
+Calling setup() is not required when the defaults are used.
+
+TROUBLESHOOTING                                         *shaderlab-health*
+
+Run `:checkhealth shaderlab` and |:ShaderLabInfo|.
+
+ vim:tw=78:ts=8:ft=help:norl:

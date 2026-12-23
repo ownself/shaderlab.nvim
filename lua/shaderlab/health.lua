@@ -1,54 +1,30 @@
 local M = {}
 
----:checkhealth shaderlab integration
 function M.check()
-  vim.health.start("shaderlab.nvim")
+  local health = vim.health
+  local server = require('shaderlab.server')
+  health.start('shaderlab.nvim')
+  if vim.fn.has('nvim-0.11') == 1 then health.ok('Neovim 0.11 or later') else health.error('Neovim 0.11 or later is required') end
 
-  -- Check shaderlab-ls binary
-  local bin_name = "shaderlab-ls" .. (vim.fn.has("win32") == 1 and ".exe" or "")
-  local in_path = vim.fn.executable(bin_name) == 1
-
-  if in_path then
-    vim.health.ok(string.format("shaderlab-ls found in PATH: %s", vim.fn.exepath(bin_name)))
+  local cmd, source = require('shaderlab').command()
+  if cmd then
+    local text = table.concat(cmd, ' ')
+    local ok, result = pcall(function() return vim.system(vim.list_extend(vim.deepcopy(cmd), { '--version' }), { text = true }):wait(10000) end)
+    if ok and result.code == 0 then
+      health.ok(('%s from %s: %s'):format(vim.trim(result.stdout), source, text))
+    else
+      health.error('server does not run: ' .. text)
+    end
+  elseif server.asset() then
+    health.warn('no server installed', { 'Open a shader file in a Unity project, or run :ShaderLabInstall' })
   else
-    vim.health.warn(
-      "shaderlab-ls not found in PATH. "
-        .. "Set config.bin_path or place the binary in plugin/bin/ directory."
-    )
+    health.error('no prebuilt server for this platform', { 'Build shaderlab-ls and set `cmd` in setup()' })
   end
+  if not cmd and vim.fn.executable('curl') == 0 then health.error('curl is required to download the server') end
 
-  -- Check Neovim version
-  if vim.fn.has("nvim-0.10") == 1 then
-    vim.health.ok("Neovim >= 0.10")
-  else
-    vim.health.error("shaderlab.nvim requires Neovim 0.10+ (uses vim.lsp.start)")
+  for _, client in ipairs(vim.lsp.get_clients({ name = 'shaderlab_ls' })) do
+    health.info(('running for %s: %s'):format(client.config.root_dir, table.concat(client.config.cmd, ' ')))
   end
-
-  -- Check ftdetect
-  local ftdetect = vim.fn.glob(vim.fn.stdpath("config") .. "/**/ftdetect/shaderlab.*")
-  if ftdetect and #ftdetect > 0 then
-    vim.health.ok("Filetype detection (ftdetect) found")
-  else
-    vim.health.info("Filetype detection not installed separately (handled by plugin)")
-  end
-
-  -- Check project detection
-  local cwd = vim.fn.getcwd()
-  local project = require("shaderlab.project").detect(cwd)
-  if project then
-    vim.health.ok(
-      string.format(
-        "Project detected: %s (root: %s, version: %s)",
-        project.engine,
-        project.root or "?",
-        project.unity_version or "N/A"
-      )
-    )
-  else
-    vim.health.info("No Unity/Unreal project detected in current directory. This is normal outside of projects.")
-  end
-
-  vim.health.info("To start manually: :lua require('shaderlab.lsp').start(config, project)")
 end
 
 return M
