@@ -93,14 +93,23 @@ for _, name in ipairs({ 'Assets', 'Packages' }) do vim.fn.mkdir(temp .. '/unity/
 write(temp .. '/unity/ProjectSettings/ProjectVersion.txt', 'm_EditorVersion: 2022.3.1f1\n')
 write(temp .. '/unity/Assets/a.shader', 'Shader "A" {}\n')
 write(temp .. '/unity/Assets/b.hlsli', 'float x;\n')
+write(temp .. '/unity/Assets/empty.shader', '')
+write(temp .. '/unity/Assets/d.compute', '#pragma kernel CSMain\n')
 write(temp .. '/other/c.hlsl', 'float x;\n')
+write(temp .. '/other/godot.shader', 'shader_type spatial;\nvoid fragment() {}\n')
+write(temp .. '/other/other.compute', '// non-unity compute shader\n')
+write(temp .. '/other/standalone.shader', '\239\187\191// standalone header\nShader "Custom/Standalone" {}\n')
 
 -- Without configuration, setup runs by itself.
 settle(function() return shaderlab.configured end)
 
--- HLSL outside Unity neither starts nor downloads anything.
+-- Non-Unity HLSL, .shader (without a ShaderLab header) and .compute neither claim filetype nor start/download anything.
 vim.cmd.edit(temp .. '/other/c.hlsl')
 eq(vim.bo.filetype, 'hlsl')
+vim.cmd.edit(temp .. '/other/godot.shader')
+assert(vim.bo.filetype ~= 'shaderlab', 'non-Unity .shader should not be detected as shaderlab')
+vim.cmd.edit(temp .. '/other/other.compute')
+assert(vim.bo.filetype ~= 'hlsl', 'non-Unity .compute should not be detected as hlsl')
 eq({ github.checks, #started }, { 0, 0 })
 
 -- A corrupted download is rejected, removed, and not retried for every file.
@@ -293,6 +302,27 @@ eq(#ts_installs, 0)
 fake_parsers.shaderlab = { install_info = { url = 'https://upstream.example/tree-sitter-shaderlab' } }
 shaderlab.setup({ cmd = { 'custom' }, treesitter = { auto_install = false } })
 eq(fake_parsers.shaderlab.install_info.url, 'https://upstream.example/tree-sitter-shaderlab')
+
+-- Unity empty .shader, Unity .compute, and standalone Unity .shader (with BOM) are detected,
+-- while fresh non-Unity .shader / .compute do not trigger Treesitter or LSP.
+write(temp .. '/other/godot2.shader', 'shader_type canvas_item;\n')
+write(temp .. '/other/other2.compute', '// another non-unity compute\n')
+installed_langs = {}
+ts_installs, ts_started, started = {}, {}, {}
+shaderlab.setup({ cmd = { 'custom' }, treesitter = true })
+settle(function() return #ts_started >= 1 end)
+local before_ts, before_lsp = #ts_started, #started
+vim.cmd.edit(temp .. '/other/godot2.shader')
+assert(vim.bo.filetype ~= 'shaderlab')
+vim.cmd.edit(temp .. '/other/other2.compute')
+assert(vim.bo.filetype ~= 'hlsl')
+eq({ #ts_started, #started }, { before_ts, before_lsp })
+vim.cmd.edit(temp .. '/unity/Assets/empty.shader')
+eq(vim.bo.filetype, 'shaderlab')
+vim.cmd.edit(temp .. '/unity/Assets/d.compute')
+eq(vim.bo.filetype, 'hlsl')
+vim.cmd.edit(temp .. '/other/standalone.shader')
+eq(vim.bo.filetype, 'shaderlab')
 
 -- Restore stubs.
 vim.treesitter.language.add = orig_lang_add

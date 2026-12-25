@@ -80,7 +80,8 @@ updating the plugin also updates the server. Older downloads are removed afterwa
 
 To never download anything with lazy.nvim, set `build = false` in the plugin spec and `auto_install = false` in `opts`.
 
-HLSL files outside a Unity project are left alone, so the plugin does not interfere with other HLSL work.
+Non-Unity `.shader` files (without a `Shader "..."` header), `.compute` files, and `.hlsl` files outside a Unity
+project are left alone, so the plugin does not interfere with other engines or HLSL work.
 
 ## Development
 
