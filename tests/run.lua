@@ -218,5 +218,88 @@ github.offline = true
 ok, message = build()
 assert(not ok and message:find('offline', 1, true), message)
 
+-- Conditional nvim-treesitter integration: inactive when nvim-treesitter is absent.
+local treesitter = require('shaderlab.treesitter')
+eq(treesitter.available(), false)
+
+-- When nvim-treesitter (main branch) is present, shaderlab is registered (and re-registered on TSUpdate)
+-- and missing parsers are auto-installed once on opening a .shader file.
+local fake_parsers = {}
+local ts_installs, ts_started = {}, {}
+local orig_lang_add = vim.treesitter.language.add
+local orig_ts_start = vim.treesitter.start
+local orig_runtime_file = vim.api.nvim_get_runtime_file
+local installed_langs = {}
+
+vim.treesitter.language.add = function(lang)
+  if installed_langs[lang] then return true end
+  error('no parser for ' .. lang)
+end
+vim.treesitter.start = function(bufnr, lang)
+  ts_started[#ts_started + 1] = { bufnr = bufnr, lang = lang }
+end
+vim.api.nvim_get_runtime_file = function(pat, all)
+  if pat == 'queries/shaderlab/highlights.scm' or pat == 'queries/shaderlab/injections.scm' then
+    return installed_langs.shaderlab_queries and { '/fake/' .. pat } or {}
+  end
+  return orig_runtime_file(pat, all)
+end
+
+package.loaded['nvim-treesitter.parsers'] = fake_parsers
+package.loaded['nvim-treesitter'] = {
+  install = function(langs)
+    ts_installs[#ts_installs + 1] = langs
+    return {
+      await = function(_, cb)
+        installed_langs.shaderlab = true
+        installed_langs.shaderlab_queries = true
+        installed_langs.hlsl = true
+        cb()
+      end,
+    }
+  end,
+}
+
+shaderlab.setup({ cmd = { 'custom' }, treesitter = true })
+eq(treesitter.available(), true)
+assert(fake_parsers.shaderlab and fake_parsers.shaderlab.install_info.url == 'https://github.com/ownself/tree-sitter-shaderlab')
+eq(fake_parsers.shaderlab.install_info.queries, 'queries')
+eq(fake_parsers.shaderlab.requires, { 'hlsl' })
+-- setup() attached already-loaded a.shader, triggering auto-install once and starting highlight after install.
+eq(ts_installs, { { 'shaderlab', 'hlsl' } })
+settle(function() return #ts_started >= 1 end)
+eq(ts_started[#ts_started].lang, 'shaderlab')
+
+-- User TSUpdate reloads parsers table; autocmd must re-register shaderlab.
+fake_parsers.shaderlab = nil
+vim.api.nvim_exec_autocmds('User', { pattern = 'TSUpdate' })
+assert(fake_parsers.shaderlab ~= nil, 'TSUpdate did not re-register shaderlab')
+
+-- When treesitter = { auto_install = false }, registers parser but does not auto-install.
+installed_langs = {}
+ts_installs = {}
+fake_parsers.shaderlab = nil
+shaderlab.setup({ cmd = { 'custom' }, treesitter = { auto_install = false } })
+assert(fake_parsers.shaderlab ~= nil)
+eq(#ts_installs, 0)
+
+-- When treesitter = false, neither registers nor installs.
+fake_parsers.shaderlab = nil
+shaderlab.setup({ cmd = { 'custom' }, treesitter = false })
+eq(fake_parsers.shaderlab, nil)
+eq(#ts_installs, 0)
+
+-- Upstream parser definition is preserved unless custom parser options are given.
+fake_parsers.shaderlab = { install_info = { url = 'https://upstream.example/tree-sitter-shaderlab' } }
+shaderlab.setup({ cmd = { 'custom' }, treesitter = { auto_install = false } })
+eq(fake_parsers.shaderlab.install_info.url, 'https://upstream.example/tree-sitter-shaderlab')
+
+-- Restore stubs.
+vim.treesitter.language.add = orig_lang_add
+vim.treesitter.start = orig_ts_start
+vim.api.nvim_get_runtime_file = orig_runtime_file
+package.loaded['nvim-treesitter.parsers'] = nil
+package.loaded['nvim-treesitter'] = nil
+
 vim.fn.delete(temp, 'rf')
 print('shaderlab.nvim tests passed')

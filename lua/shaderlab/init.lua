@@ -1,9 +1,11 @@
 local M = {}
 local server = require('shaderlab.server')
+local treesitter = require('shaderlab.treesitter')
 
 ---@class shaderlab.Options
 ---@field cmd? string[] Server command. Default: Mason, PATH, then the plugin's own download.
 ---@field auto_install? boolean Download the server when none is found (default true).
+---@field treesitter? boolean|table Optional nvim-treesitter integration (default true; active only when nvim-treesitter is installed).
 ---@field settings? table Server settings, e.g. { unity = { editorPaths = { ... } } }.
 ---@field root_dir? string|fun(bufnr: integer): string? Override project root detection.
 ---@field capabilities? table
@@ -213,8 +215,14 @@ function M.setup(opts)
   command('ShaderLabReferencesStatus', M.reference_status, { desc = 'Explain reference coverage at the cursor' })
 
   local group = vim.api.nvim_create_augroup('ShaderLab', { clear = true })
+  treesitter.setup(group, options.treesitter)
   vim.api.nvim_create_autocmd('FileType', {
-    group = group, pattern = filetypes, callback = function(event) attach(event.buf) end,
+    group = group,
+    pattern = filetypes,
+    callback = function(event)
+      treesitter.attach(event.buf)
+      attach(event.buf)
+    end,
   })
   -- Fallback for clients without native file watching.
   vim.api.nvim_create_autocmd('BufWritePost', {
@@ -230,7 +238,10 @@ function M.setup(opts)
     end,
   })
   for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
-    if vim.api.nvim_buf_is_loaded(bufnr) and vim.tbl_contains(filetypes, vim.bo[bufnr].filetype) then attach(bufnr) end
+    if vim.api.nvim_buf_is_loaded(bufnr) and vim.tbl_contains(filetypes, vim.bo[bufnr].filetype) then
+      treesitter.attach(bufnr)
+      attach(bufnr)
+    end
   end
 end
 

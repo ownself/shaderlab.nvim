@@ -46,6 +46,11 @@ opts = {
   cmd = { '/path/to/shaderlab-ls' },
   -- Set to false to not download when a shader is opened.
   auto_install = true,
+  -- Optional nvim-treesitter integration (active only when nvim-treesitter is installed).
+  -- Registers tree-sitter-shaderlab (with HLSL injection) and auto-installs missing parsers
+  -- when a .shader file is opened. Set to false to disable, or pass a table:
+  -- { auto_install = true, highlight = true, parser = { ... } }.
+  treesitter = true,
   -- Server settings.
   settings = {
     unity = {
@@ -58,6 +63,14 @@ opts = {
 ```
 
 Without `cmd`, the server is taken from Mason, then `PATH`, then the plugin's own download.
+
+## Treesitter (optional)
+
+If [nvim-treesitter](https://github.com/nvim-treesitter/nvim-treesitter) is installed, `shaderlab.nvim` automatically
+registers [tree-sitter-shaderlab](https://github.com/ownself/tree-sitter-shaderlab) (which injects `hlsl` into
+`HLSLPROGRAM`/`CGPROGRAM` blocks), installs the `shaderlab` and `hlsl` parsers on first `.shader` open if missing, and
+starts Treesitter highlighting underneath LSP semantic tokens. If `nvim-treesitter` is not installed, this integration
+is skipped silently.
 
 ## Updating
 

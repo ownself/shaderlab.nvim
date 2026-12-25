@@ -25,6 +25,8 @@ function M.check()
   for _, client in ipairs(vim.lsp.get_clients({ name = 'shaderlab_ls' })) do
     health.info(('running for %s: %s'):format(client.config.root_dir, table.concat(client.config.cmd, ' ')))
   end
+
+  require('shaderlab.treesitter').check_health()
 end
 
 return M

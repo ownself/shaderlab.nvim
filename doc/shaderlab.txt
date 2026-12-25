@@ -39,6 +39,12 @@ cmd             Server command. By default the server is taken from Mason,
 auto_install    Download the server when a shader is opened and none is found.
                 Default: true. With lazy.nvim, also set `build = false` in the
                 plugin spec to never download anything.
+treesitter      Optional nvim-treesitter integration (default: true). Active
+                only when nvim-treesitter is installed: registers
+                tree-sitter-shaderlab (with HLSL injection), installs missing
+                `shaderlab` / `hlsl` parsers when a .shader file is opened,
+                and starts Treesitter highlighting. Pass `false` to disable,
+                or a table `{ auto_install?, highlight?, parser? }`.
 settings        Server settings, for example: >lua
                     { unity = { editorPaths = { '/path/to/Unity' } } }
 <
